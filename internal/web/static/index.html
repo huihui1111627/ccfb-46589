@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>多前缀主机源地址选择仿真</title>
+<style>
+:root { --bg:#0f1420; --panel:#181f2e; --line:#26314a; --fg:#dfe6f3;
+  --muted:#8b97ad; --ok:#3fb96f; --bad:#e05252; --warn:#d99a2b; --accent:#5b8def; }
+* { box-sizing:border-box; }
+body { margin:0; font:14px/1.5 -apple-system,"PingFang SC","Microsoft Yahei",sans-serif;
+  background:var(--bg); color:var(--fg); }
+header { padding:14px 22px; border-bottom:1px solid var(--line);
+  display:flex; gap:18px; align-items:baseline; flex-wrap:wrap; }
+h1 { font-size:17px; margin:0; }
+.muted { color:var(--muted); }
+.grid { display:grid; grid-template-columns:300px 1fr; gap:16px; padding:16px 22px; }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+  padding:14px; margin-bottom:16px; }
+.panel h2 { font-size:13px; margin:0 0 10px; color:var(--accent);
+  text-transform:uppercase; letter-spacing:.06em; }
+table { width:100%; border-collapse:collapse; font-size:12.5px; }
+th,td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line);
+  vertical-align:top; }
+th { color:var(--muted); font-weight:600; }
+tr.clickable { cursor:pointer; }
+tr.clickable:hover { background:#1f2940; }
+.pill { display:inline-block; padding:1px 8px; border-radius:99px; font-size:11.5px; }
+.pill.ok { background:rgba(63,185,111,.15); color:var(--ok); }
+.pill.bad { background:rgba(224,82,82,.15); color:var(--bad); }
+.pill.warn { background:rgba(217,154,43,.15); color:var(--warn); }
+.pill.os { background:rgba(91,141,239,.15); color:var(--accent); }
+.kpi { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+.kpi .box { background:#121a2b; border:1px solid var(--line); border-radius:8px; padding:10px; }
+.kpi .n { font-size:22px; font-weight:700; }
+.kpi .l { font-size:11.5px; color:var(--muted); }
+input[type=range] { width:100%; }
+code, .mono { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
+.rule { border-left:3px solid var(--line); padding:6px 10px; margin:6px 0;
+  background:#121a2b; border-radius:0 6px 6px 0; }
+.rule.decided { border-left-color:var(--ok); }
+.rule.elim { border-left-color:var(--bad); }
+select,button { background:#121a2b; color:var(--fg); border:1px solid var(--line);
+  border-radius:6px; padding:5px 9px; }
+.small { font-size:12px; }
+.bar { height:8px; border-radius:4px; background:#121a2b; overflow:hidden; margin-top:3px; }
+.bar i { display:block; height:100%; background:var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>多前缀主机源地址选择 / 出口匹配仿真推演</h1>
+  <span class="muted" id="meta"></span>
+  <span class="muted">RFC 6724 八条规则 · RFC 4861/4862 RA 与寿命 · RFC 4941 临时地址 · RFC 4191 路由器优先级 · BCP38 源地址过滤</span>
+</header>
+
+<div class="grid">
+<div>
+  <div class="panel">
+    <h2>主机列表</h2>
+    <input id="filter" placeholder="按名称/系统过滤…" style="width:100%;margin-bottom:8px">
+    <div style="max-height:420px;overflow:auto">
+      <table><thead><tr><th>主机</th><th>系统</th><th>地址数</th></tr></thead>
+      <tbody id="hosts"></tbody></table>
+    </div>
+  </div>
+  <div class="panel">
+    <h2>仿真时间</h2>
+    <input type="range" id="time" min="0" max="86400" step="120" value="0">
+    <div class="muted small" id="timelabel">t = 0s</div>
+    <div id="eventline" class="small" style="margin-top:8px"></div>
+  </div>
+</div>
+
+<div>
+  <div class="panel">
+    <h2>总体指标（基线，全周期）</h2>
+    <div class="kpi" id="kpis"></div>
+  </div>
+
+  <div class="panel">
+    <h2>按目的地址的出口与丢弃原因</h2>
+    <table><thead><tr><th>目的</th><th>类别</th><th>白名单前缀</th></tr></thead>
+      <tbody id="dests"></tbody></table>
+  </div>
+
+  <div class="panel" id="hostpanel" style="display:none">
+    <h2 id="hosttitle">主机详情</h2>
+    <h2 style="margin-top:14px">接口地址与状态</h2>
+    <table><thead><tr><th>地址</th><th>接口</th><th>类型</th><th>状态</th>
+      <th>preferred 到期</th><th>valid 到期</th></tr></thead>
+      <tbody id="addrs"></tbody></table>
+    <h2 style="margin-top:14px">默认路由器</h2>
+    <table><thead><tr><th>路由器</th><th>运营商</th><th>优先级</th>
+      <th>状态</th><th>到期</th></tr></thead><tbody id="rtrs"></tbody></table>
+    <h2 style="margin-top:14px">访问各类目的的选择过程</h2>
+    <div id="paths"></div>
+  </div>
+
+  <div class="panel">
+    <h2>故障前后对比（事件）</h2>
+    <table><thead><tr><th>时间</th><th>事件</th><th>路由器</th><th>前缀</th>
+      <th>受影响主机</th><th>新连接切换(s)</th><th>最慢切换(s)</th>
+      <th>旧连接中断</th><th>最长黑洞(s)</th><th>最重连(s)</th></tr></thead>
+      <tbody id="events"></tbody></table>
+  </div>
+
+  <div class="panel">
+    <h2>改法对比：不通连接数与切换时间</h2>
+    <table><thead><tr><th>方案</th><th>说明</th><th>丢弃探测</th>
+      <th>相对基线减少</th><th>长连接中断</th><th>最慢切换(s)</th>
+      <th>路由表检查无法发现</th></tr></thead><tbody id="scenarios"></tbody></table>
+  </div>
+</div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const fmt = s => {
+  if (s == null || s < 0) return "—";
+  const h = Math.floor(s/3600), m = Math.floor(s%3600/60);
+  return (h?h+"h ":"") + m + "m";
+};
+let overview, hostList, events, scenarios, topology;
+let selected = null;
+
+async function load() {
+  [overview, hostList, events, scenarios, topology] = await Promise.all([
+    fetch("/api/overview").then(r=>r.json()),
+    fetch("/api/hosts").then(r=>r.json()),
+    fetch("/api/events").then(r=>r.json()),
+    fetch("/api/scenarios").then(r=>r.json()),
+    fetch("/api/topology").then(r=>r.json()),
+  ]);
+  renderMeta(); renderKpis(); renderHosts(); renderDests();
+  renderEvents(); renderScenarios(); renderEventLine();
+}
+
+function renderMeta() {
+  $("#meta").textContent =
+    `${overview.host_count} 台主机 · ${overview.router_count} 台路由器 · ` +
+    `${overview.carriers.length} 家运营商 · 仿真 ${overview.sim_duration_s/3600}h`;
+  $("#time").max = overview.sim_duration_s;
+}
+
+function renderKpis() {
+  const b = overview.baseline;
+  const total = b.total_probes, dropped = b.dropped_probes;
+  const boxes = [
+    ["总探测连接", total], ["被丢弃", dropped, "bad"],
+    ["丢弃率", (100*dropped/total).toFixed(1)+"%", "warn"],
+    ["路由表检查漏报", b.route_table_only.missed, "bad"],
+  ];
+  $("#kpis").innerHTML = boxes.map(([l,n,c]) =>
+    `<div class="box"><div class="n ${c||""}">${n}</div><div class="l">${l}</div></div>`
+  ).join("") + Object.entries(b.drop_by_reason).map(([k,v]) =>
+    `<div class="box"><div class="n">${v}</div><div class="l">原因:${k}</div>
+     <div class="bar"><i style="width:${100*v/dropped}%"></i></div></div>`).join("");
+}
+
+function renderHosts() {
+  const f = $("#filter").value.toLowerCase();
+  $("#hosts").innerHTML = hostList
+    .filter(h => !f || h.name.toLowerCase().includes(f) || h.os.includes(f))
+    .map(h => `<tr class="clickable" data-n="${h.name}">
+      <td class="mono">${h.name}</td>
+      <td><span class="pill os">${h.os}</span> ${h.privacy?`<span class="pill warn">${h.privacy}</span>`:""}</td>
+      <td>${h.addr_count}</td></tr>`).join("");
+  document.querySelectorAll("#hosts tr").forEach(tr =>
+    tr.onclick = () => { selected = tr.dataset.n; loadHost(); });
+}
+
+function renderDests() {
+  $("#dests").innerHTML = overview.destinations.map(d =>
+    `<tr><td class="mono">${d.name}<br><span class="muted">${d.addr}</span></td>
+     <td>${d.class}</td>
+     <td class="mono small">${(d.whitelist_prefixes||[]).join("<br>")||"无（开放）"}</td></tr>`
+  ).join("");
+}
+
+function renderEvents() {
+  $("#events").innerHTML = events.map(o =>
+    `<tr><td class="mono">${fmt(o.event.t)}</td>
+     <td><span class="pill warn">${o.event.type}</span></td>
+     <td class="mono">${o.event.router}</td>
+     <td class="mono small">${o.event.prefix||""}</td>
+     <td>${o.affected_hosts}</td><td>${o.new_conn_switch_s}</td>
+     <td>${o.max_new_conn_switch_s}</td><td>${o.old_conn_broken}</td>
+     <td>${o.old_conn_blackhole_max_s}</td><td>${o.reconnect_max_s}</td></tr>`).join("");
+}
+
+function renderScenarios() {
+  const base = scenarios[0].baseline_dropped;
+  $("#scenarios").innerHTML = scenarios.map(s =>
+    `<tr><td><b>${s.name}</b></td><td class="small muted">${s.description}</td>
+     <td><span class="pill ${s.fixed_dropped?"bad":"ok"}">${s.fixed_dropped}</span></td>
+     <td>${s.reduction>0?"-":""}${s.reduction}
+       <div class="bar"><i style="width:${Math.min(100,100*s.reduction/base)}%"></i></div></td>
+     <td>${s.long_conns_broken}</td><td>${s.max_switch_seconds}</td>
+     <td><span class="pill bad">${s.route_table_missed}</span></td></tr>`).join("");
+}
+
+function renderEventLine() {
+  $("#eventline").innerHTML = topology.events.map(e =>
+    `<span class="pill warn" style="margin:2px">${fmt(e.t)} ${e.router} ${e.type}</span>`
+  ).join("");
+}
+
+async function loadHost() {
+  const t = Number($("#time").value);
+  const v = await fetch(`/api/host?name=${encodeURIComponent(selected)}&t=${t}`)
+    .then(r=>r.json());
+  $("#hostpanel").style.display = "block";
+  $("#hosttitle").textContent =
+    `主机 ${v.host.name} · ${v.host.os} · t=${v.time_s}s (${fmt(v.time_s)})`;
+  $("#addrs").innerHTML = v.addresses.map(a =>
+    `<tr><td class="mono">${a.addr}</td><td>eth${a.if_index}</td>
+     <td>${a.kind}</td>
+     <td><span class="pill ${a.state==="preferred"?"ok":a.state==="deprecated"?"warn":"bad"}">${a.state}</span></td>
+     <td class="small muted">${a.preferred_until>1e12?"∞":a.preferred_until}</td>
+     <td class="small muted">${a.valid_until>1e12?"∞":a.valid_until}</td></tr>`).join("");
+  const prefName = {3:"high",0:"medium",[-1]:"low"};
+  $("#rtrs").innerHTML = v.routers.map(r =>
+    `<tr><td class="mono">${r.name}</td><td>${r.carrier}</td>
+     <td>${prefName[r.pref]||r.pref}</td>
+     <td><span class="pill ${r.up?"ok":"bad"}">${r.up?"up":"down"}</span></td>
+     <td class="small muted">${r.expire_at}</td></tr>`).join("");
+  $("#paths").innerHTML = v.paths.map(p => {
+    const ok = p.drop_reason === "";
+    return `<div class="panel" style="margin-bottom:10px">
+      <b class="mono">→ ${p.dest.name} (${p.dest.addr})</b>
+      <span class="pill ${ok?"ok":"bad"}" style="margin-left:8px">
+        ${ok?"连通":p.drop_reason}</span>
+      <div class="small muted" style="margin:4px 0">
+        源地址 <b class="mono">${p.source}</b> ·
+        出口 ${p.egress?p.egress.name+" ("+p.egress.carrier+")":"无"} ·
+        决定规则 RFC6724 规则 ${p.selection.decided_by_rule}</div>
+      ${p.selection.traces.map(tr =>
+        `<div class="rule ${tr.decided?"decided":tr.eliminated.length?"elim":""}">
+          <b>规则 ${tr.rule} · ${tr.name}</b>
+          ${tr.decided?'<span class="pill ok" style="margin-left:6px">最终决定</span>':""}
+          ${tr.note?` <span class="muted small">${tr.note}</span>`:""}
+          ${tr.eliminated.length?
+            `<div class="small muted">淘汰: ${tr.eliminated.join(", ")}</div>`:""}
+        </div>`).join("")}
+    </div>`;
+  }).join("");
+}
+
+$("#filter").oninput = renderHosts;
+$("#time").oninput = () => {
+  $("#timelabel").textContent = "t = " + $("#time").value + "s (" +
+    fmt(Number($("#time").value)) + ")";
+  if (selected) loadHost();
+};
+load();
+</script>
+</body>
+</html>
